@@ -1,0 +1,106 @@
+name: Deploy Lambda - Production
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  AWS_ACCOUNT_ID: "340593396817"
+  ENVIRONMENT: prd
+  TF_VERSION: 1.9.8
+  LAMBDA_FUNCTION_NAME: rust-f-auth
+  RUST_TOOLCHAIN: stable
+
+jobs:
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        working-directory: infra/terraform/inventories/prd
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::340593396817:role/github-coliseu-infra
+          role-session-name: github-actions-deploy-prd
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: lambda-arm64-release
+          cache-bin: false
+          cache-all-crates: true
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install cargo-lambda (binary)
+        run: cargo binstall --no-confirm --force cargo-lambda
+
+      - name: Build Lambda (release, arm64)
+        run: cargo lambda build --release --arm64 --bin bootstrap
+        working-directory: ${{ github.workspace }}/app
+
+      - name: Package Lambda zip
+        run: |
+          cd app/target/lambda/bootstrap
+          chmod +x bootstrap
+          zip bootstrap.zip bootstrap
+        working-directory: ${{ github.workspace }}
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve
+        env:
+          TF_VAR_environment: ${{ env.ENVIRONMENT }}
+          TF_VAR_aws_account_id: ${{ env.AWS_ACCOUNT_ID }}
+
+      - name: Update Lambda function code
+        run: |
+          aws lambda update-function-code \
+            --function-name ${{ env.LAMBDA_FUNCTION_NAME }} \
+            --zip-file fileb://app/target/lambda/bootstrap/bootstrap.zip
+        working-directory: ${{ github.workspace }}
+
+      - name: Wait for Lambda update
+        run: |
+          echo "Waiting for Lambda function update..."
+          aws lambda wait function-updated \
+            --function-name ${{ env.LAMBDA_FUNCTION_NAME }}
+          echo "Lambda function updated successfully!"
+
+      - name: Terraform Outputs
+        run: terraform output -no-color
