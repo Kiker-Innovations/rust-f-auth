@@ -1,0 +1,22 @@
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Terraform
+**/.terraform/
+**/terraform.tfstate*
+**/*.tfvars
+**/placeholder.zip
+**/.terraform.lock.hcl
+
+# Build artifacts
+*.zip
+bootstrap
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
